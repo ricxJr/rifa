@@ -15,6 +15,7 @@
   var abaAtual = 'conferir';
   var INTERVALO_ATUALIZACAO = 15000;
   var ocupado = false;
+  var leituraAtual = 0;         // descarta respostas de leituras que ficaram velhas
   var ultimoCarregamento = 0;
   var destaqueNumero = null;
 
@@ -79,13 +80,21 @@
 
   /** Admin recebe o estado completo; visitantes, a visão pública (sem dados pessoais). */
   function carregar() {
+    var leitura = ++leituraAtual;
     var req = token ? chamar('obterEstado', token) : chamar('obterEstadoPublico');
-    return req.then(aplicarEstado);
+    // Se outra leitura ou gravação começou depois desta, a resposta já está desatualizada.
+    return req.then(
+      function (novo) { if (leitura === leituraAtual) aplicarEstado(novo); },
+      function (e) { if (leitura === leituraAtual) throw e; }
+    );
   }
 
   function atualizacaoAutomatica() {
     if (ocupado || document.hidden || !$('#dialogo').hidden || !$('#login').hidden) return;
-    carregar().catch(function () { /* tenta de novo no próximo ciclo */ });
+    carregar().catch(function (e) {
+      if (e && e.message === 'SESSAO_INVALIDA') tratarErro(e);
+      // Outros erros: tenta de novo no próximo ciclo.
+    });
   }
 
   /* ---------- Login: e-mail → código de 6 dígitos ---------- */
@@ -138,6 +147,7 @@
       req = chamar('confirmarCodigo', loginEmail, codigo).then(function (r) {
         token = r.token;
         gravarSessao(CHAVE_TOKEN, token);
+        leituraAtual++;
         fecharLogin();
         aplicarEstado(r.estado);
         trocarAba('cadastro', true);
@@ -206,7 +216,8 @@
     }).finally(function () { bloquear(false); });
   }
 
-  function aplicarEstado(novo) {
+  /** manterDisplay: preserva o número que a animação do sorteio acabou de revelar. */
+  function aplicarEstado(novo, manterDisplay) {
     estado = novo;
     ultimoCarregamento = Date.now();
     donos = new Map();
@@ -227,18 +238,18 @@
       $('#selo-admin').title = estado.usuario.email;
     }
     $('#campo-busca').placeholder = ehAdmin() ? 'Buscar por nome, telefone ou número' : 'Buscar por nome ou número';
-    renderizarTudo();
+    renderizarTudo(manterDisplay);
     if (removidos) sincronizarCampoNumeros();
   }
 
   /* ================================================================
    * Renderização
    * ================================================================ */
-  function renderizarTudo() {
+  function renderizarTudo(manterDisplay) {
     renderizarCabecalho();
     renderizarCadastro();
     renderizarConferir();
-    renderizarSorteio();
+    renderizarSorteio(manterDisplay);
     renderizarAuditoria();
     renderizarAdmins();
   }
@@ -262,7 +273,8 @@
 
   function renderizarCabecalho() {
     var c = estado.config;
-    var vendidos = donos.size;
+    var reservados = contarNumeros(pendentes());
+    var vendidos = donos.size - reservados;
     document.title = c.nome;
     $('#titulo-rifa').textContent = c.nome;
     var partes = [c.totalNumeros + ' números'];
@@ -271,7 +283,8 @@
     $('#subtitulo').textContent = partes.join(' · ');
 
     $('#kpi-vendidos').textContent = vendidos;
-    $('#kpi-disponiveis').textContent = c.totalNumeros - vendidos;
+    $('#kpi-reservados').textContent = reservados ? '+ ' + reservados + (reservados === 1 ? ' reservado' : ' reservados') : '';
+    $('#kpi-disponiveis').textContent = c.totalNumeros - donos.size;
     $('#kpi-compradores').textContent = contarCompradores();
     $('#kpi-valor-box').hidden = !c.valorNumero;
     $('#kpi-valor').textContent = moeda.format(vendidos * c.valorNumero);
@@ -285,6 +298,13 @@
   }
 
   function vendasEncerradas() { return estado.sorteios.length > 0; }
+
+  /** Vendas sem pagamento confirmado: os números ficam reservados e travam o sorteio. */
+  function pendentes() { return estado.vendas.filter(function (v) { return !v.pago; }); }
+
+  function contarNumeros(vendas) { return vendas.reduce(function (s, v) { return s + v.numeros.length; }, 0); }
+
+  function classeVenda(v) { return v ? ' vendido' + (v.pago ? '' : ' reservado') : ''; }
 
   function formatarNumero(n) {
     var largura = String(estado.config.totalNumeros).length;
@@ -303,7 +323,7 @@
     var html = '';
     for (var n = 1; n <= estado.config.totalNumeros; n++) {
       var v = donos.get(n);
-      var cls = 'num' + (v ? ' vendido' : '') + (selecionados.has(n) ? ' sel' : '');
+      var cls = 'num' + classeVenda(v) + (selecionados.has(n) ? ' sel' : '');
       var titulo = v ? 'Nº ' + n + ' — ' + v.comprador : 'Nº ' + n + ' — livre';
       html += '<button type="button" class="' + cls + '" data-n="' + n + '" title="' + esc(titulo) + '"' +
         (v || encerrado ? ' disabled' : '') + ' aria-pressed="' + selecionados.has(n) + '">' +
@@ -354,14 +374,28 @@
     for (var n = 1; n <= estado.config.totalNumeros; n++) {
       var v = donos.get(n);
       var p = premiados.get(n);
-      var cls = 'num' + (v ? ' vendido' : '') + (p ? ' premiado' : '') + (destaqueNumero === n ? ' destaque' : '');
-      var titulo = 'Nº ' + n + (v ? ' — ' + v.comprador + (v.telefone ? ' (' + v.telefone + ')' : '') : ' — livre') +
+      var cls = 'num' + classeVenda(v) + (p ? ' premiado' : '') + (destaqueNumero === n ? ' destaque' : '');
+      var titulo = 'Nº ' + n + (v ? ' — ' + v.comprador + (v.telefone ? ' (' + v.telefone + ')' : '') + (v.pago ? '' : ' — reservado') : ' — livre') +
         (p ? ' — ' + p.premio : '');
       html += '<button type="button" class="' + cls + '" data-n="' + n + '" title="' + esc(titulo) + '"' +
         (v ? '' : ' disabled') + '>' + formatarNumero(n) + '</button>';
     }
     $('#grade-mapa').innerHTML = html;
+
+    var c = estado.config;
+    $('#btn-whatsapp').hidden = !c.whatsapp || vendasEncerradas() || donos.size >= c.totalNumeros;
+    $('#btn-whatsapp').href = 'https://wa.me/' + c.whatsapp + '?text=' +
+      encodeURIComponent('Olá! Quero comprar números da rifa "' + c.nome + '". Números: ');
     renderizarVendas();
+  }
+
+  /** Mostra na aba Números quem comprou o número (null limpa o destaque). */
+  function destacarNumero(n) {
+    destaqueNumero = n;
+    $('#campo-busca').value = n === null ? '' : String(n);
+    renderizarConferir();
+    var alvo = document.querySelector('.venda.destaque');
+    if (alvo) alvo.scrollIntoView({ behavior: 'smooth', block: 'center' });
   }
 
   function renderizarVendas() {
@@ -375,7 +409,8 @@
       if (!termo) return true;
       if (soDigitos && v.numeros.indexOf(Number(termo)) >= 0) return true;
       if (soDigitos && v.telefone.replace(/\D/g, '').indexOf(termo) >= 0) return true;
-      return normalizar(v.comprador + ' ' + v.telefone + ' ' + v.observacao + ' ' + v.id).indexOf(termoNorm) >= 0;
+      return normalizar(v.comprador + ' ' + v.telefone + ' ' + v.observacao + ' ' + v.id + (v.pago ? '' : ' pendente reservado'))
+        .indexOf(termoNorm) >= 0;
     }).sort(function (a, b) { return String(b.dataHora).localeCompare(String(a.dataHora)); });
 
     $('#contagem-vendas').textContent = estado.vendas.length;
@@ -396,9 +431,12 @@
       }).join('');
       var destaque = destaqueNumero !== null && v.numeros.indexOf(destaqueNumero) >= 0;
       return '<article class="venda' + (destaque ? ' destaque' : '') + '">' +
-        '<div><div class="venda__nome">' + esc(v.comprador) + '</div><div class="venda__meta">' + meta + '</div></div>' +
+        '<div><div class="venda__nome">' + esc(v.comprador) +
+        (v.pago ? '' : ' <span class="selo selo--pendente">' + (ehAdmin() ? 'Pagamento pendente' : 'Reservado') + '</span>') +
+        '</div><div class="venda__meta">' + meta + '</div></div>' +
         '<div class="venda__lado"><strong>' + v.numeros.length + (v.numeros.length === 1 ? ' número' : ' números') +
         (valor ? ' · ' + moeda.format(v.numeros.length * valor) : '') + '</strong>' +
+        (encerrado || v.pago ? '' : '<button type="button" class="btn btn--secundario btn--icone" data-pagar="' + esc(v.id) + '">Marcar como pago</button>') +
         (encerrado ? '' : '<button type="button" class="btn btn--perigo-fantasma btn--icone" data-excluir="' + esc(v.id) + '">Excluir</button>') +
         '</div><div class="venda__nums">' + chips + '</div></article>';
     }).join('');
@@ -407,24 +445,36 @@
   /* ---------- Sorteio ---------- */
   function concorrentes() {
     var lista = [];
-    donos.forEach(function (_, n) {
-      if (!premiados.has(n) && n <= estado.config.totalNumeros) lista.push(n);
+    donos.forEach(function (v, n) {
+      if (v.pago && !premiados.has(n) && n <= estado.config.totalNumeros) lista.push(n);
     });
     return lista.sort(function (a, b) { return a - b; });
   }
 
+  function podeSortear() {
+    return ehAdmin() && !ocupado && !pendentes().length && concorrentes().length > 0 &&
+      estado.sorteios.length < estado.config.premios.length;
+  }
+
+  /**
+   * Esta aba costuma ser projetada ou transmitida ao vivo: mesmo para o administrador,
+   * só mostra o nome abreviado e nunca o telefone. O contato fica na aba Números.
+   */
   function renderizarSorteio(manterDisplay) {
     var premios = estado.config.premios;
     var feitos = estado.sorteios;
     var proximo = feitos.length < premios.length ? feitos.length : -1;
     var pool = concorrentes();
+    var pend = pendentes();
 
     $('#lista-premios').innerHTML = premios.map(function (nome, i) {
       var s = feitos[i];
       var cls = 'premio' + (s ? ' feito' : '') + (i === proximo ? ' proximo' : '');
       var res = s
-        ? 'Nº <b>' + formatarNumero(s.numero) + '</b> — ' + esc(s.comprador) + (s.telefone ? ' · ' + esc(s.telefone) : '') +
-          '<br><span class="pequeno">' + formatarData(s.dataHora) + ' · entre ' + s.concorrentes + ' números</span>'
+        ? 'Nº <b>' + formatarNumero(s.numero) + '</b> — ' + esc(abreviarNome(s.comprador)) +
+          '<br><span class="pequeno">' + formatarData(s.dataHora) + ' · entre ' + s.concorrentes + ' números</span>' +
+          '<br><button type="button" class="link link--botao so-admin" data-contato="' + s.numero +
+          '" title="Abre a aba Números com nome completo e telefone. Não use com a tela projetada.">Ver contato do ganhador</button>'
         : (i === proximo ? 'Próximo a ser sorteado' : 'Aguardando');
       return '<li class="' + cls + '"><span class="premio__ordem">' + (i + 1) + 'º</span>' +
         '<div><div class="premio__nome">' + esc(nome) + '</div><div class="premio__res">' + res + '</div></div></li>';
@@ -441,8 +491,11 @@
       $('#sorteio-rotulo').textContent = 'Próximo prêmio · ' + (proximo + 1) + 'º de ' + premios.length;
       $('#sorteio-premio').textContent = premios[proximo];
       btn.textContent = 'Sortear ' + (proximo + 1) + 'º prêmio';
-      btn.disabled = pool.length === 0 || ocupado || !ehAdmin();
-      $('#sorteio-info').textContent = pool.length
+      btn.disabled = !podeSortear();
+      $('#sorteio-info').textContent = pend.length && ehAdmin()
+        ? '⚠️ ' + pend.length + (pend.length === 1 ? ' venda' : ' vendas') + ' com pagamento pendente (' + contarNumeros(pend) +
+          (contarNumeros(pend) === 1 ? ' número' : ' números') + '). Na aba Números, marque como pago ou exclua para liberar o sorteio.'
+        : pool.length
         ? 'Concorrem ' + pool.length + (pool.length === 1 ? ' número vendido.' : ' números vendidos.')
         : 'Nenhum número vendido disponível para sortear.';
     }
@@ -454,7 +507,7 @@
       if (ultimo) {
         display.classList.add('revelado');
         $('#display-numero').textContent = formatarNumero(ultimo.numero);
-        $('#display-ganhador').textContent = ultimo.premio + ': ' + ultimo.comprador;
+        $('#display-ganhador').textContent = ultimo.premio + ': ' + abreviarNome(ultimo.comprador);
       } else {
         $('#display-numero').textContent = '?'.repeat(String(estado.config.totalNumeros).length);
         $('#display-ganhador').innerHTML = '&nbsp;';
@@ -475,11 +528,13 @@
     if (!numeros.length) { toast('Selecione ao menos um número.', 'erro'); return; }
 
     var valor = estado.config.valorNumero;
+    var pago = $('#campo-pago').checked;
     confirmar({
       titulo: 'Registrar venda?',
       html: '<b>' + esc(comprador) + '</b> — ' + numeros.length + (numeros.length === 1 ? ' número' : ' números') +
         (valor ? ' (' + moeda.format(numeros.length * valor) + ')' : '') + '<br><span class="chip">' +
-        numeros.map(formatarNumero).join('</span> <span class="chip">') + '</span>',
+        numeros.map(formatarNumero).join('</span> <span class="chip">') + '</span><br>Pagamento: <b>' +
+        (pago ? 'confirmado' : 'pendente (números reservados)') + '</b>',
       ok: 'Registrar',
     }).then(function (sim) {
       if (!sim) return;
@@ -488,6 +543,7 @@
         comprador: comprador,
         telefone: $('#campo-telefone').value,
         observacao: $('#campo-obs').value,
+        pago: pago,
         numeros: numeros,
       }).then(function (novo) {
         selecionados.clear();
@@ -501,6 +557,23 @@
         tratarErro(e);
         return carregar().catch(function () {});
       });
+    }).finally(function () { bloquear(false); });
+  }
+
+  function marcarPago(id) {
+    var v = estado.vendas.find(function (x) { return x.id === id; });
+    if (!v) return;
+    confirmar({
+      titulo: 'Confirmar pagamento?',
+      html: '<b>' + esc(v.comprador) + '</b> pagou os números ' + v.numeros.map(formatarNumero).join(', ') +
+        (estado.config.valorNumero ? ' (' + moeda.format(v.numeros.length * estado.config.valorNumero) + ')' : '') + '?',
+      ok: 'Pagou',
+    }).then(function (sim) {
+      if (!sim) return;
+      bloquear(true);
+      return chamar('marcarPago', token, id)
+        .then(function (novo) { aplicarEstado(novo); toast('Pagamento confirmado.', 'ok'); })
+        .catch(function (e) { tratarErro(e); return carregar().catch(function () {}); });
     }).finally(function () { bloquear(false); });
   }
 
@@ -527,7 +600,7 @@
     var pool = concorrentes();
     var ordem = estado.sorteios.length;
     var premio = estado.config.premios[ordem];
-    if (!pool.length || premio === undefined) return;
+    if (!podeSortear()) return;
 
     confirmar({
       titulo: 'Sortear ' + (ordem + 1) + 'º prêmio?',
@@ -538,8 +611,8 @@
       bloquear(true);
       return animarSorteio(pool, chamar('sortear', token))
         .then(function (r) {
-          aplicarEstadoSemDisplay(r.estado);
-          toast('🏆 ' + r.resultado.premio + ': nº ' + formatarNumero(r.resultado.numero) + ' — ' + r.resultado.comprador, 'ok');
+          aplicarEstado(r.estado, true);
+          toast('🏆 ' + r.resultado.premio + ': nº ' + formatarNumero(r.resultado.numero) + ' — ' + abreviarNome(r.resultado.comprador), 'ok');
         })
         .catch(function (e) {
           renderizarSorteio(false);
@@ -547,20 +620,6 @@
           return carregar().catch(function () {});
         });
     }).finally(function () { bloquear(false); renderizarSorteio(true); });
-  }
-
-  function aplicarEstadoSemDisplay(novo) {
-    estado = novo;
-    ultimoCarregamento = Date.now();
-    donos = new Map();
-    estado.vendas.forEach(function (v) { v.numeros.forEach(function (n) { donos.set(n, v); }); });
-    premiados = new Map();
-    estado.sorteios.forEach(function (s) { premiados.set(s.numero, s); });
-    renderizarCabecalho();
-    renderizarCadastro();
-    renderizarConferir();
-    renderizarSorteio(true);
-    renderizarAuditoria();
   }
 
   /** Animação puramente visual: o resultado vem do servidor. */
@@ -599,8 +658,7 @@
         void display.offsetWidth; // reinicia a animação CSS
         display.classList.add('revelado');
         el.textContent = formatarNumero(r.resultado.numero);
-        ganhador.textContent = r.resultado.premio + ': ' + r.resultado.comprador +
-          (r.resultado.telefone ? ' · ' + r.resultado.telefone : '');
+        ganhador.textContent = r.resultado.premio + ': ' + abreviarNome(r.resultado.comprador);
         return r;
       });
     }, function (e) {
@@ -669,12 +727,12 @@
 
   function bloquear(sim) {
     ocupado = sim;
+    if (sim) leituraAtual++; // uma leitura em andamento não pode sobrescrever o resultado desta ação
     document.body.style.cursor = sim ? 'progress' : '';
     $('#btn-atualizar').disabled = sim;
     if (estado) {
       $('#btn-registrar').disabled = sim || selecionados.size === 0 || vendasEncerradas();
-      $('#btn-sortear').disabled = sim || concorrentes().length === 0 ||
-        estado.sorteios.length >= estado.config.premios.length;
+      $('#btn-sortear').disabled = !podeSortear();
       $('#btn-reiniciar').disabled = sim;
     }
   }
@@ -749,11 +807,13 @@
       var b = ev.target.closest('.num');
       if (!b || b.disabled) return;
       var n = Number(b.dataset.n);
-      destaqueNumero = destaqueNumero === n ? null : n;
-      $('#campo-busca').value = destaqueNumero === null ? '' : String(n);
-      renderizarConferir();
-      var alvo = document.querySelector('.venda.destaque');
-      if (alvo) alvo.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      destacarNumero(destaqueNumero === n ? null : n);
+    });
+    $('#lista-premios').addEventListener('click', function (ev) {
+      var b = ev.target.closest('[data-contato]');
+      if (!b) return;
+      trocarAba('conferir', true);
+      destacarNumero(Number(b.getAttribute('data-contato')));
     });
     $('#campo-busca').addEventListener('input', function () {
       var t = this.value.trim();
@@ -763,6 +823,8 @@
     $('#lista-vendas').addEventListener('click', function (ev) {
       var b = ev.target.closest('[data-excluir]');
       if (b && !ocupado) excluirVenda(b.getAttribute('data-excluir'));
+      var p = ev.target.closest('[data-pagar]');
+      if (p && !ocupado) marcarPago(p.getAttribute('data-pagar'));
     });
     $('#btn-copiar-livres').addEventListener('click', copiarLivres);
 
@@ -904,7 +966,14 @@
   }
 
   function normalizar(s) {
-    return String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+    return String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+  }
+
+  /** "Maria da Silva" → "Maria S." (mesma regra do servidor) */
+  function abreviarNome(nome) {
+    var partes = String(nome || '').trim().split(/\s+/).filter(Boolean);
+    if (partes.length <= 1) return partes[0] || '';
+    return partes[0] + ' ' + partes[partes.length - 1].charAt(0).toUpperCase() + '.';
   }
 
   function esc(s) {

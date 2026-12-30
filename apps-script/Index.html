@@ -38,7 +38,7 @@
     </header>
 
     <section class="kpis" aria-label="Resumo">
-      <div class="kpi"><span class="kpi__rotulo">Vendidos</span><strong id="kpi-vendidos">0</strong></div>
+      <div class="kpi"><span class="kpi__rotulo">Vendidos</span><strong id="kpi-vendidos">0</strong> <small id="kpi-reservados" class="muted"></small></div>
       <div class="kpi"><span class="kpi__rotulo">Disponíveis</span><strong id="kpi-disponiveis">0</strong></div>
       <div class="kpi"><span class="kpi__rotulo">Compradores</span><strong id="kpi-compradores">0</strong></div>
       <div class="kpi" id="kpi-valor-box"><span class="kpi__rotulo">Arrecadado</span><strong id="kpi-valor">R$ 0,00</strong></div>
@@ -76,6 +76,10 @@
               <span>Observação</span>
               <input id="campo-obs" maxlength="200" placeholder="Ex.: pagou via Pix">
             </label>
+            <label class="campo-check">
+              <input id="campo-pago" type="checkbox">
+              <span><b>Já pagou</b><br><small class="muted">Sem marcar, os números ficam reservados. O sorteio só é liberado quando não houver pagamento pendente.</small></span>
+            </label>
 
             <h2 class="mt">Números</h2>
             <label class="campo">
@@ -98,6 +102,7 @@
               <div class="legenda">
                 <span><i class="ponto ponto--livre"></i>Livre</span>
                 <span><i class="ponto ponto--selecionado"></i>Selecionado</span>
+                <span><i class="ponto ponto--reservado"></i>Reservado</span>
                 <span><i class="ponto ponto--vendido"></i>Vendido</span>
               </div>
             </div>
@@ -124,12 +129,14 @@
             <h2>Mapa dos números</h2>
             <div class="legenda">
               <span><i class="ponto ponto--livre"></i>Livre</span>
+              <span><i class="ponto ponto--reservado"></i>Reservado</span>
               <span><i class="ponto ponto--vendido"></i>Vendido</span>
               <span><i class="ponto ponto--premiado"></i>Sorteado</span>
             </div>
           </div>
           <div id="grade-mapa" class="grade-numeros grade-numeros--mapa"></div>
           <div class="linha linha--fim mt">
+            <a id="btn-whatsapp" class="btn btn--primario so-publico" href="#" target="_blank" rel="noopener" hidden>💬 Comprar pelo WhatsApp</a>
             <button id="btn-copiar-livres" class="btn btn--secundario" type="button">📋 Copiar números livres</button>
           </div>
         </div>
@@ -165,6 +172,7 @@
               <b>Como o sorteio é justo</b>
               <ul>
                 <li>Só concorrem números <b>vendidos</b>; um número já sorteado não concorre de novo.</li>
+                <li>O sorteio só é liberado quando nenhum número está <b>reservado</b> à espera de pagamento.</li>
                 <li>O número é escolhido no servidor com gerador aleatório criptográfico e amostragem sem viés.</li>
                 <li>Cada resultado é gravado na aba <b>Sorteios</b> e na <b>Auditoria</b> com data e hora.</li>
                 <li>A animação é apenas visual: o resultado já vem definido do servidor.</li>
@@ -190,9 +198,9 @@
           <div class="nota mt">
             <b>O que conferir no código</b>
             <ul>
-              <li><code>apps-script/Codigo.gs</code> → função <code>sortear</code>: a lista de concorrentes é formada só pelos números vendidos e ainda não sorteados.</li>
+              <li><code>apps-script/Codigo.gs</code> → função <code>sortear</code>: a lista de concorrentes é formada só pelos números vendidos e ainda não sorteados, e o sorteio não roda com pagamento pendente.</li>
               <li>Função <code>inteiroAleatorio_</code>: número aleatório criptográfico com amostragem por rejeição (todos têm a mesma chance).</li>
-              <li>Depois do 1º sorteio, ninguém consegue vender nem excluir números (<code>registrarVenda</code> e <code>excluirVenda</code>).</li>
+              <li>Depois do 1º sorteio, ninguém consegue vender nem excluir números (<code>registrarVenda</code>, <code>marcarPago</code> e <code>excluirVenda</code>).</li>
               <li>Só e-mails cadastrados como administrador conseguem vender ou sortear, e cada ação fica registrada com o e-mail de quem fez (<code>exigirAdmin_</code>).</li>
               <li>Os testes automatizados (pasta <code>testes/</code>) rodam no GitHub a cada alteração, inclusive o teste estatístico de uniformidade.</li>
             </ul>
@@ -210,7 +218,7 @@
       <section id="painel-admins" class="painel" role="tabpanel" hidden>
         <div class="cartao">
           <h2>Administradores</h2>
-          <p class="muted">Administradores podem cadastrar vendas e fazer o sorteio. Só o dono adiciona ou remove administradores.
+          <p class="muted">Administradores podem cadastrar vendas, confirmar pagamentos e fazer o sorteio. Só o dono adiciona ou remove administradores.
             Cada um entra com o próprio e-mail e recebe um código de acesso nele. Quem não está nesta lista só consegue visualizar.</p>
           <form id="form-admin" class="linha mt" autocomplete="off">
             <label class="campo campo--largo">
